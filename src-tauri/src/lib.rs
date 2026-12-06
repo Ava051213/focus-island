@@ -316,13 +316,25 @@ fn shift_outward(x: i32, y: i32, edge: IslandEdge, outward: i64) -> (i32, i32) {
     }
 }
 
-/// 按 give 的贴边参数把主窗口摆到所在显示器的可用区域上；
+/// 按给是的贴边参数把主窗口摆到所在显示器的可用区域上；
 /// outward > 0 时往屏外方向再滑这么多像素（闲置收起用）。
 fn apply_island_place<R: Runtime>(app: &AppHandle<R>, place: IslandPlace, outward: i64) {
     let Some(main) = app.get_webview_window("main") else {
         return;
     };
     let Ok(size) = main.outer_size() else { return };
+    apply_island_place_sized(&main, place, outward, size);
+}
+
+/// 与 apply_island_place 相同，但用调用方提供的目标尺寸算贴边位置。
+/// set_size() 之后立刻 outer_size() 可能还是旧尺寸，用它算会导致位置错一帧
+/// （表现：设置写 bottom，窗口却停在 top）。尺寸命令传新尺寸进来即可避开这个竞态。
+fn apply_island_place_sized<R: Runtime>(
+    main: &WebviewWindow<R>,
+    place: IslandPlace,
+    outward: i64,
+    size: tauri::PhysicalSize<u32>,
+) {
     let Ok(pos) = main.outer_position() else { return };
     let center = (
         pos.x + size.width as i32 / 2,
@@ -542,17 +554,35 @@ fn set_island_size<R: Runtime>(app: AppHandle<R>, scale: f64) {
     if let Some(main) = app.get_webview_window("main") {
         let base_width = 360.0;
         let base_height = 42.0;
-        let _ = main.set_size(tauri::LogicalSize::new(base_width * scale, base_height * scale));
-        // 尺寸变化后按最近的贴边参数重摆，岛保持贴在原来的边上
-        apply_island_place(&app, get_last_island_place(), 0);
+        let size = tauri::LogicalSize::new(base_width * scale, base_height * scale);
+        if let Err(e) = main.set_size(size) {
+            eprintln!("[island] failed to set size: {e}");
+            return;
+        }
+        // 用目标尺寸算贴边，别读 outer_size()——那可能还是旧值，导致位置错一帧。
+        let scale_factor = main.scale_factor().unwrap_or(1.0);
+        let phys = tauri::PhysicalSize::new(
+            (size.width * scale_factor).round() as u32,
+            (size.height * scale_factor).round() as u32,
+        );
+        apply_island_place_sized(&main, get_last_island_place(), 0, phys);
     }
 }
 
 #[tauri::command]
 fn set_island_custom_size<R: Runtime>(app: AppHandle<R>, width: f64, height: f64) {
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.set_size(tauri::LogicalSize::new(width, height));
-        apply_island_place(&app, get_last_island_place(), 0);
+        let size = tauri::LogicalSize::new(width, height);
+        if let Err(e) = main.set_size(size) {
+            eprintln!("[island] failed to set custom size: {e}");
+            return;
+        }
+        let scale_factor = main.scale_factor().unwrap_or(1.0);
+        let phys = tauri::PhysicalSize::new(
+            (size.width * scale_factor).round() as u32,
+            (size.height * scale_factor).round() as u32,
+        );
+        apply_island_place_sized(&main, get_last_island_place(), 0, phys);
     }
 }
 
