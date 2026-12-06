@@ -88,8 +88,9 @@ impl ShortcutBindings {
 static LAST_PANEL_SIZE: OnceLock<Mutex<Option<tauri::PhysicalSize<u32>>>> = OnceLock::new();
 static LAST_ISLAND_PLACE: OnceLock<Mutex<Option<IslandPlace>>> = OnceLock::new();
 
-/// 泡泡 overlay 懒创建：窗口不存在时 spawn 请求先进这个待发队列，
+/// 泡泡 overlay 懒创建：窗口首次创建时 spawn 请求先进这个待发队列，
 /// 等 webview 启动完成后来 drain（避免事件发给还没加载完的窗口而丢失）。
+/// 窗口创建后常驻复用（只 hide、不 destroy），所以队列只在首次创建时用一次。
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct PendingBubble {
     kind: String,
@@ -97,14 +98,9 @@ struct PendingBubble {
 }
 
 static PENDING_BUBBLES: OnceLock<Mutex<Vec<PendingBubble>>> = OnceLock::new();
-static BUBBLE_CREATED_AT: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
 
 fn pending_bubbles_lock() -> &'static Mutex<Vec<PendingBubble>> {
     PENDING_BUBBLES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn bubble_created_at_lock() -> &'static Mutex<Option<std::time::Instant>> {
-    BUBBLE_CREATED_AT.get_or_init(|| Mutex::new(None))
 }
 
 /// bubble 窗口懒创建（幂等）：创建后立刻按岛所在屏的 work-area 摆位、
@@ -128,18 +124,28 @@ fn ensure_bubble_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<bool, St
         .focused(false)
         .build()
         .map_err(|e| e.to_string())?;
-    *bubble_created_at_lock()
-        .lock()
-        .map_err(|e| e.to_string())? = Some(std::time::Instant::now());
     if let Some(area) = island_work_area(app) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(
+        if let Err(e) = window.set_position(tauri::PhysicalPosition::new(
             area.0 as i32,
             area.1 as i32,
-        ));
-        let _ = window.set_size(tauri::PhysicalSize::new(
+        )) {
+            eprintln!("[bubble] failed to position overlay: {e}");
+        }
+        if let Err(e) = window.set_size(tauri::PhysicalSize::new(
             area.2 as u32,
             area.3 as u32,
-        ));
+        )) {
+            eprintln!("[bubble] failed to size overlay: {e}");
+        }
+    } else {
+        // 拿不到 work-area 时退回整块显示器，别让 overlay 停在 800x600 的初始值
+        if let Some(monitor) = window.current_monitor().ok().flatten() {
+            let p = monitor.position();
+            let s = monitor.size();
+            let _ = window.set_position(tauri::PhysicalPosition::new(p.x, p.y));
+            let _ = window.set_size(tauri::PhysicalSize::new(s.width, s.height));
+        }
+        eprintln!("[bubble] work-area unavailable, fell back to full monitor");
     }
     // 新窗口出生即穿透：渲染端 boot 有几百毫秒窗口期，非穿透的整屏透明窗口会吞掉所有点击
     let _ = window.set_ignore_cursor_events(true);
@@ -176,28 +182,27 @@ fn raise_bubble_inner<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 主窗口把一个已经把关过的泡泡推过来：窗口已在则直接发事件，
-/// 刚创建（webview 还在加载）则进待发队列等 drain，同时懒创建窗口。
+/// 主窗口把一个已经把关过的泡泡推过来。
 // async：同步命令在主线程执行，里面 build() 做 WebView2 创建会卡死事件循环
 // （岛拖不动、面板关不掉的根因）；async 命令跑在异步运行时线程，创建正常派发。
+//
+// 窗口常驻复用：首次创建走待发队列（webview 还没 boot），之后一律 emit_to。
+// 不再用「窗口是否存在」或「创建后 5 秒」判断——那两套判据在窗口被 destroy 后
+// 会把泡泡发给一个死掉的 webview，静默丢失，且反复 show() 半销毁的窗口。
 #[tauri::command]
 async fn push_bubble<R: Runtime>(app: AppHandle<R>, kind: String, text: String) -> Result<(), String> {
     let payload = PendingBubble { kind, text };
-    let existed_before = app.get_webview_window("bubble").is_some();
-    let recently_created = bubble_created_at_lock()
-        .lock()
-        .ok()
-        .and_then(|slot| *slot)
-        .map(|t| t.elapsed() < std::time::Duration::from_secs(5))
-        .unwrap_or(false);
-
-    ensure_bubble_window_inner(&app)?;
-
-    if existed_before && !recently_created {
-        let _ = app.emit_to("bubble", "bubble-spawn", &payload);
-    } else {
+    let created = ensure_bubble_window_inner(&app)?;
+    if created {
+        // 首次创建：webview 尚未 boot，事件会丢，排队等渲染端 drain
+        eprintln!("[bubble] overlay created, queueing first bubble");
         if let Ok(mut vec) = pending_bubbles_lock().lock() {
             vec.push(payload);
+        }
+    } else {
+        // 常驻窗口已就绪：直接发。emit_to 失败只记日志，不影响主流程。
+        if let Err(e) = app.emit_to("bubble", "bubble-spawn", &payload) {
+            eprintln!("[bubble] emit_to failed: {e}");
         }
     }
     Ok(())
@@ -220,11 +225,18 @@ fn hide_bubble_overlay<R: Runtime>(app: AppHandle<R>) {
     }
 }
 
-/// 泡泡 overlay 用完即毁：destroy 绕过 CloseRequested 的「隐藏到托盘」拦截。
+/// 泡泡飘完后隐藏 overlay（窗口常驻复用，不再 destroy）。
+///
+/// 原来这里在 bubble webview 自己的 IPC 回调栈里同步 destroy 自己，
+/// 失败被 let _ = 吞掉，会留下一个半销毁的窗口：
+/// 存在但无法接收事件，后续 push_bubble 误判它仍可用，泡泡永久消失，
+/// 并且反复 show()/SetWindowPos 这个死窗口——这是 UI 挂起的高危来源。
 #[tauri::command]
 fn close_bubble_window<R: Runtime>(app: AppHandle<R>) {
     if let Some(bubble) = app.get_webview_window("bubble") {
-        let _ = bubble.destroy();
+        if let Err(e) = bubble.hide() {
+            eprintln!("[bubble] failed to hide overlay: {e}");
+        }
     }
 }
 

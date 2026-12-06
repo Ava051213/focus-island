@@ -25,6 +25,8 @@ export function useIslandBridge() {
   let panelMotionTimer: ReturnType<typeof setTimeout> | null = null
   let countdownTimer: ReturnType<typeof setInterval> | null = null
   let countdownEndAt = 0
+  let snapshotTimer: ReturnType<typeof setTimeout> | null = null
+  let snapshotReceived = false
 
   // 进闲置时让泡泡 overlay 喊一句（闲置喊话的视觉在 overlay 窗口渲染）
   watch(state, (s, prev) => {
@@ -113,6 +115,11 @@ export function useIslandBridge() {
     unlistenTimer = await listen<TimerStatePayload>(
       'timer-state-update',
       ({ payload }) => {
+        snapshotReceived = true
+        if (snapshotTimer !== null) {
+          window.clearTimeout(snapshotTimer)
+          snapshotTimer = null
+        }
         timer.totalDuration.value = payload.totalDuration
         timer.running.value = payload.running
         timer.activeTaskId.value = payload.activeTaskId
@@ -144,7 +151,17 @@ export function useIslandBridge() {
     )
 
     // 拉取 panel 当前计时快照，避免窗口晚启动时错过状态。
+    // panel 没启动时没人回应，3 秒后按本地默认态收口，避免岛一直停在旧状态。
+    snapshotReceived = false
     emit('timer-state-request').catch(() => {})
+    snapshotTimer = window.setTimeout(() => {
+      snapshotTimer = null
+      if (snapshotReceived) return
+      stopLocalCountdown()
+      countdownEndAt = 0
+      timer.remaining.value = timer.totalDuration.value
+      if (state.value !== 'idle' && state.value !== 'alert') setState('idle')
+    }, 3000)
 
     unlistenPanelMotion = await listen<string>('island-panel-motion', ({ payload }) => {
       if (payload === 'open' || payload === 'close') {
@@ -176,6 +193,10 @@ export function useIslandBridge() {
     unlistenTrayHint = null
     stopLocalCountdown()
     countdownEndAt = 0
+    if (snapshotTimer !== null) {
+      window.clearTimeout(snapshotTimer)
+      snapshotTimer = null
+    }
     if (panelMotionTimer) {
       window.clearTimeout(panelMotionTimer)
       panelMotionTimer = null

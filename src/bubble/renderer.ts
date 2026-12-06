@@ -50,7 +50,7 @@ function clearHideTimer() {
 
 function stopHoverPoll() {
   if (hoverTimer !== null) {
-    window.clearInterval(hoverTimer)
+    window.clearTimeout(hoverTimer)
     hoverTimer = null
   }
   clickThroughActive = null
@@ -59,8 +59,13 @@ function stopHoverPoll() {
 /** 悬停轮询：光标压在某个泡泡上才让 overlay 可点，其余区域保持穿透 */
 function startHoverPoll() {
   if (hoverTimer !== null) return
-  hoverTimer = window.setInterval(async () => {
-    if (bubbles.value.length === 0) return
+  // 自调度而非 setInterval：每轮串 3 次 IPC，慢的时候 setInterval 会让多轮并发堆叠。
+  // 跑完再排下一次，和 useIslandHover 的轮询写法保持一致。
+  const poll = async () => {
+    if (bubbles.value.length === 0) {
+      hoverTimer = window.setTimeout(() => void poll(), HOVER_POLL_MS)
+      return
+    }
     try {
       const win = getCurrentWindow()
       const [cx, cy] = await invoke<[number, number]>('get_cursor_position')
@@ -83,7 +88,9 @@ function startHoverPoll() {
     } catch {
       // 命令不可用时保持现状
     }
-  }, HOVER_POLL_MS)
+    hoverTimer = window.setTimeout(() => void poll(), HOVER_POLL_MS)
+  }
+  void poll()
 }
 
 /** 出生点：几何计算在 spawn.ts（纯函数），这里只负责取数 */
@@ -112,20 +119,31 @@ async function overlayHeight(): Promise<number> {
   return size.height / scale
 }
 
-/** 渲染一个泡泡并安排它的移除；空了就安排隐藏与销毁 */
+/** 渲染一个泡泡并安排它的移除；空了就安排隐藏 */
 function spawnLocal(kind: string, text: string) {
+  // 先占一个位置：下面的 await 期间可能又来新 spawn，
+  // 只在 await 前判长度会让多个并发同时通过检查、超量生成。
   if (bubbles.value.length >= MAX_CONCURRENT) return
+  const placeholderId = ++seq
+  bubbles.value.push({
+    id: placeholderId, kind, text,
+    x: 0, y: 0, dir: 1, riseTo: 0, driftMs: 0, arcX: 0, arcEase: '', variant: 0, tintH: 0,
+  })
   void (async () => {
     clearHideTimer()
     const point = await spawnPoint()
-    if (!point) return
+    if (!point) {
+      bubbles.value = bubbles.value.filter(bb => bb.id !== placeholderId)
+      if (bubbles.value.length === 0) void scheduleHideAndClose()
+      return
+    }
     const driftMs = DRIFT_MS + Math.random() * 2500
     const height = await overlayHeight()
     const riseTo = point.dir === 1
       ? Math.max(120, point.y - 40)
       : Math.max(120, height - point.y - 40)
     const bubble: FloatingBubble = {
-      id: ++seq,
+      id: placeholderId,
       kind,
       text,
       x: point.x,
@@ -138,10 +156,11 @@ function spawnLocal(kind: string, text: string) {
       variant: Math.floor(Math.random() * 3),
       tintH: [150, 25, 265, 205][Math.floor(Math.random() * 4)],
     }
-    bubbles.value.push(bubble)
+    const idx = bubbles.value.findIndex(bb => bb.id === placeholderId)
+    if (idx >= 0) bubbles.value.splice(idx, 1, bubble)
     startHoverPoll()
     window.setTimeout(() => {
-      bubbles.value = bubbles.value.filter(bb => bb.id !== bubble.id)
+      bubbles.value = bubbles.value.filter(bb => bb.id !== placeholderId)
       if (bubbles.value.length === 0) void scheduleHideAndClose()
     }, driftMs + REMOVE_SLACK_MS)
   })()
@@ -153,14 +172,9 @@ async function scheduleHideAndClose() {
     hideTimer = null
     if (bubbles.value.length > 0) return
     stopHoverPoll()
-    void (async () => {
-      try {
-        await invoke('hide_bubble_overlay')
-        await invoke('close_bubble_window')
-      } catch {
-        // 忽略
-      }
-    })()
+    // 窗口常驻复用：只隐藏，不再 destroy（destroy 曾在 bubble 自身 IPC 栈里
+    // 同步销毁自己，失败被吞掉后留下死窗口，是挂起高危来源）。
+    void invoke('hide_bubble_overlay').catch(() => {})
   }, HIDE_GRACE_MS)
 }
 
