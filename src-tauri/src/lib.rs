@@ -316,7 +316,7 @@ fn shift_outward(x: i32, y: i32, edge: IslandEdge, outward: i64) -> (i32, i32) {
     }
 }
 
-/// 按给是的贴边参数把主窗口摆到所在显示器的可用区域上；
+/// 按给定的贴边参数把主窗口摆到所在显示器的可用区域上；
 /// outward > 0 时往屏外方向再滑这么多像素（闲置收起用）。
 fn apply_island_place<R: Runtime>(app: &AppHandle<R>, place: IslandPlace, outward: i64) {
     let Some(main) = app.get_webview_window("main") else {
