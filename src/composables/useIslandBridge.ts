@@ -1,5 +1,5 @@
 import { ref, watch } from 'vue'
-import { emit, listen } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useSettings } from './useSettings'
 import { useIslandState } from './useIslandState'
 import { useTimer, type NotificationType } from './useTimer'
@@ -21,6 +21,7 @@ export function useIslandBridge() {
   let unlistenPanelMotion: (() => void) | null = null
   let unlistenNotification: (() => void) | null = null
   let unlistenTrayHint: (() => void) | null = null
+  let unlistenReady: UnlistenFn | null = null
   let trayHintSent = false
   let panelMotionTimer: ReturnType<typeof setTimeout> | null = null
   let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -151,17 +152,22 @@ export function useIslandBridge() {
     )
 
     // 拉取 panel 当前计时快照，避免窗口晚启动时错过状态。
-    // panel 没启动时没人回应，3 秒后按本地默认态收口，避免岛一直停在旧状态。
+    // panel 可能还没启动（panel 窗口是懒创建的），所以不能拿固定超时当判据：
+    // 先等 panel 的 ready 握手，收到之后才在等不到快照时按本地默认态收口。
     snapshotReceived = false
     emit('timer-state-request').catch(() => {})
-    snapshotTimer = window.setTimeout(() => {
-      snapshotTimer = null
-      if (snapshotReceived) return
-      stopLocalCountdown()
-      countdownEndAt = 0
-      timer.remaining.value = timer.totalDuration.value
-      if (state.value !== 'idle' && state.value !== 'alert') setState('idle')
-    }, 3000)
+    unlistenReady = await listen('timer-state-ready', () => {
+      // panel 已就绪：此时再等不到快照，说明确实没有在跑的计时。
+      if (snapshotTimer !== null) return
+      snapshotTimer = window.setTimeout(() => {
+        snapshotTimer = null
+        if (snapshotReceived) return
+        stopLocalCountdown()
+        countdownEndAt = 0
+        timer.remaining.value = timer.totalDuration.value
+        if (state.value !== 'idle' && state.value !== 'alert') setState('idle')
+      }, 3000)
+    })
 
     unlistenPanelMotion = await listen<string>('island-panel-motion', ({ payload }) => {
       if (payload === 'open' || payload === 'close') {
@@ -187,10 +193,12 @@ export function useIslandBridge() {
     unlistenPanelMotion?.()
     unlistenNotification?.()
     unlistenTrayHint?.()
+    unlistenReady?.()
     unlistenTimer = null
     unlistenPanelMotion = null
     unlistenNotification = null
     unlistenTrayHint = null
+    unlistenReady = null
     stopLocalCountdown()
     countdownEndAt = 0
     if (snapshotTimer !== null) {

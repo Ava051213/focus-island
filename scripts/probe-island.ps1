@@ -1,7 +1,8 @@
 # DPI 感知的窗口几何探针：核对岛的真实物理位置与 settings.json 的 islandEdge。
 # 用法（应用运行时）：powershell -NoProfile -ExecutionPolicy Bypass -File scripts\probe-island.ps1
-# 必须在 DPI 感知进程里测：本机逻辑屏 1536x960 / 物理 1920x1200（DPR=1.25），
-# 非感知进程读到的坐标会被虚拟化，无法和 work-area 对账。
+# 必须在 DPI 感知进程里测：否则读到的坐标会被系统虚拟化，无法和 work-area 对账。
+# 本机实测（2026-12-07）：DISPLAY1 1920x1080 @(-1920,0)，DISPLAY2 1536x960 @(0,0) 为主屏。
+# 两者分辨率与 DPI 都不同，换机器或改缩放后请先重测再解读本脚本输出。
 
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
