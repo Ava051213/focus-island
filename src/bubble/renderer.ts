@@ -38,8 +38,12 @@ const bubbles = ref<FloatingBubble[]>([])
 let seq = 0
 let hideTimer: number | null = null
 let hoverTimer: number | null = null
+/** 轮询是否应该继续跑：自调度循环靠它收口，不能只看 hoverTimer */
+let hoverPollActive = false
 let clickThroughActive: boolean | null = null
 let unlistenSpawn: UnlistenFn | null = null
+/** spawnLocal 在 await 期间占住的并发名额（不往 bubbles 里塞占位对象，避免渲染出空泡泡） */
+let pendingSpawns = 0
 
 function clearHideTimer() {
   if (hideTimer !== null) {
@@ -49,45 +53,54 @@ function clearHideTimer() {
 }
 
 function stopHoverPoll() {
+  hoverPollActive = false
   if (hoverTimer !== null) {
     window.clearTimeout(hoverTimer)
     hoverTimer = null
+  }
+  // 窗口常驻复用、不再 destroy，所以必须显式把穿透还回去：
+  // 泡泡消失时若正处在可点态，整屏透明窗口会一直吞掉点击。
+  if (clickThroughActive === true) {
+    void invoke('set_click_through', { ignore: true }).catch(() => {})
   }
   clickThroughActive = null
 }
 
 /** 悬停轮询：光标压在某个泡泡上才让 overlay 可点，其余区域保持穿透 */
 function startHoverPoll() {
-  if (hoverTimer !== null) return
+  if (hoverPollActive) return
+  hoverPollActive = true
   // 自调度而非 setInterval：每轮串 3 次 IPC，慢的时候 setInterval 会让多轮并发堆叠。
   // 跑完再排下一次，和 useIslandHover 的轮询写法保持一致。
   const poll = async () => {
-    if (bubbles.value.length === 0) {
-      hoverTimer = window.setTimeout(() => void poll(), HOVER_POLL_MS)
-      return
-    }
-    try {
-      const win = getCurrentWindow()
-      const [cx, cy] = await invoke<[number, number]>('get_cursor_position')
-      const origin = await win.outerPosition()
-      const scale = await win.scaleFactor()
-      const lx = (cx - origin.x) / scale
-      const ly = (cy - origin.y) / scale
-      let hit = false
-      for (const el of document.querySelectorAll<HTMLElement>('[data-bubble-id]')) {
-        const r = el.getBoundingClientRect()
-        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) {
-          hit = true
-          break
+    if (!hoverPollActive) return
+    if (bubbles.value.length > 0) {
+      try {
+        const win = getCurrentWindow()
+        const [cx, cy] = await invoke<[number, number]>('get_cursor_position')
+        const origin = await win.outerPosition()
+        const scale = await win.scaleFactor()
+        const lx = (cx - origin.x) / scale
+        const ly = (cy - origin.y) / scale
+        let hit = false
+        for (const el of document.querySelectorAll<HTMLElement>('[data-bubble-id]')) {
+          const r = el.getBoundingClientRect()
+          if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) {
+            hit = true
+            break
+          }
         }
+        if (hit !== clickThroughActive) {
+          clickThroughActive = hit
+          await invoke('set_click_through', { ignore: !hit })
+        }
+      } catch {
+        // 命令不可用时保持现状
       }
-      if (hit !== clickThroughActive) {
-        clickThroughActive = hit
-        await invoke('set_click_through', { ignore: !hit })
-      }
-    } catch {
-      // 命令不可用时保持现状
     }
+    // await 期间可能已经被 stopHoverPoll 收口，这里再确认一次，
+    // 否则会在 stop() 之后重新装上一个没人管的定时器。
+    if (!hoverPollActive) return
     hoverTimer = window.setTimeout(() => void poll(), HOVER_POLL_MS)
   }
   void poll()
@@ -121,19 +134,16 @@ async function overlayHeight(): Promise<number> {
 
 /** 渲染一个泡泡并安排它的移除；空了就安排隐藏 */
 function spawnLocal(kind: string, text: string) {
-  // 先占一个位置：下面的 await 期间可能又来新 spawn，
-  // 只在 await 前判长度会让多个并发同时通过检查、超量生成。
-  if (bubbles.value.length >= MAX_CONCURRENT) return
-  const placeholderId = ++seq
-  bubbles.value.push({
-    id: placeholderId, kind, text,
-    x: 0, y: 0, dir: 1, riseTo: 0, driftMs: 0, arcX: 0, arcEase: '', variant: 0, tintH: 0,
-  })
+  // 占位只记数，不往 bubbles 里塞假对象：BubbleApp 是直接 v-for 渲染的，
+  // 塞进去会闪出一个位于左上角、零时长动画的空泡泡。
+  // 但必须把在途名额算进上限，否则 await 期间多个并发会一起通过检查、超量生成。
+  if (bubbles.value.length + pendingSpawns >= MAX_CONCURRENT) return
+  pendingSpawns += 1
   void (async () => {
     clearHideTimer()
     const point = await spawnPoint()
     if (!point) {
-      bubbles.value = bubbles.value.filter(bb => bb.id !== placeholderId)
+      pendingSpawns -= 1
       if (bubbles.value.length === 0) void scheduleHideAndClose()
       return
     }
@@ -143,7 +153,7 @@ function spawnLocal(kind: string, text: string) {
       ? Math.max(120, point.y - 40)
       : Math.max(120, height - point.y - 40)
     const bubble: FloatingBubble = {
-      id: placeholderId,
+      id: ++seq,
       kind,
       text,
       x: point.x,
@@ -156,11 +166,11 @@ function spawnLocal(kind: string, text: string) {
       variant: Math.floor(Math.random() * 3),
       tintH: [150, 25, 265, 205][Math.floor(Math.random() * 4)],
     }
-    const idx = bubbles.value.findIndex(bb => bb.id === placeholderId)
-    if (idx >= 0) bubbles.value.splice(idx, 1, bubble)
+    pendingSpawns -= 1
+    bubbles.value.push(bubble)
     startHoverPoll()
     window.setTimeout(() => {
-      bubbles.value = bubbles.value.filter(bb => bb.id !== placeholderId)
+      bubbles.value = bubbles.value.filter(bb => bb.id !== bubble.id)
       if (bubbles.value.length === 0) void scheduleHideAndClose()
     }, driftMs + REMOVE_SLACK_MS)
   })()

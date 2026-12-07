@@ -273,6 +273,10 @@ export function useTimerBridge() {
       }
     }).catch(() => {})
 
+    // 告诉岛「计时端已经起来了」：岛靠这个信号才敢在等不到快照时收口。
+    // 没有这个握手，岛无法区分「panel 没起来」和「panel 起来了但状态就是 idle」。
+    emit('timer-state-ready').catch(() => {})
+
     void initRecovery()
   }
 

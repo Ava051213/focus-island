@@ -103,10 +103,41 @@ fn pending_bubbles_lock() -> &'static Mutex<Vec<PendingBubble>> {
     PENDING_BUBBLES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// 把 bubble overlay 铺到岛所在屏的 work-area 上。
+/// 拿不到 work-area 时退回整块显示器，别让它停在 800x600 的初始值。
+fn place_bubble_overlay<R: Runtime>(window: &WebviewWindow<R>, app: &AppHandle<R>) {
+    if let Some(area) = island_work_area(app) {
+        if let Err(e) = window.set_position(tauri::PhysicalPosition::new(
+            area.0 as i32,
+            area.1 as i32,
+        )) {
+            eprintln!("[bubble] failed to position overlay: {e}");
+        }
+        if let Err(e) = window.set_size(tauri::PhysicalSize::new(
+            area.2 as u32,
+            area.3 as u32,
+        )) {
+            eprintln!("[bubble] failed to size overlay: {e}");
+        }
+    } else {
+        if let Some(monitor) = window.current_monitor().ok().flatten() {
+            let p = monitor.position();
+            let s = monitor.size();
+            let _ = window.set_position(tauri::PhysicalPosition::new(p.x, p.y));
+            let _ = window.set_size(tauri::PhysicalSize::new(s.width, s.height));
+        }
+        eprintln!("[bubble] work-area unavailable, fell back to full monitor");
+    }
+}
+
 /// bubble 窗口懒创建（幂等）：创建后立刻按岛所在屏的 work-area 摆位、
 /// 显示并提到置顶层最上面。
+///
+/// 窗口常驻复用（只 hide、不 destroy），所以复用时也要重新摆位：
+/// 岛可能已经被拖到另一块显示器、或尺寸变了，沿用旧几何会让泡泡出在错的位置。
 fn ensure_bubble_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     if let Some(w) = app.get_webview_window("bubble") {
+        place_bubble_overlay(&w, app);
         let _ = w.show();
         raise_bubble_inner(app);
         return Ok(false);
@@ -124,29 +155,7 @@ fn ensure_bubble_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<bool, St
         .focused(false)
         .build()
         .map_err(|e| e.to_string())?;
-    if let Some(area) = island_work_area(app) {
-        if let Err(e) = window.set_position(tauri::PhysicalPosition::new(
-            area.0 as i32,
-            area.1 as i32,
-        )) {
-            eprintln!("[bubble] failed to position overlay: {e}");
-        }
-        if let Err(e) = window.set_size(tauri::PhysicalSize::new(
-            area.2 as u32,
-            area.3 as u32,
-        )) {
-            eprintln!("[bubble] failed to size overlay: {e}");
-        }
-    } else {
-        // 拿不到 work-area 时退回整块显示器，别让 overlay 停在 800x600 的初始值
-        if let Some(monitor) = window.current_monitor().ok().flatten() {
-            let p = monitor.position();
-            let s = monitor.size();
-            let _ = window.set_position(tauri::PhysicalPosition::new(p.x, p.y));
-            let _ = window.set_size(tauri::PhysicalSize::new(s.width, s.height));
-        }
-        eprintln!("[bubble] work-area unavailable, fell back to full monitor");
-    }
+    place_bubble_overlay(&window, app);
     // 新窗口出生即穿透：渲染端 boot 有几百毫秒窗口期，非穿透的整屏透明窗口会吞掉所有点击
     let _ = window.set_ignore_cursor_events(true);
     let _ = window.show();
@@ -218,21 +227,13 @@ fn drain_bubbles() -> Vec<PendingBubble> {
 }
 
 /// 泡泡飘完隐藏 overlay。
+///
+/// 窗口常驻复用（只 hide、不 destroy）：原来在 bubble webview 自己的 IPC 回调栈里
+/// 同步 destroy 自己，失败被 `let _ =` 吞掉会留下一个半销毁的窗口——存在但收不到事件，
+/// 后续 push_bubble 误判它仍可用，泡泡永久消失，还会反复 show()/SetWindowPos 这个死窗口。
+/// 这也是 UI 挂起的高危来源之一，所以不再提供 destroy 路径。
 #[tauri::command]
 fn hide_bubble_overlay<R: Runtime>(app: AppHandle<R>) {
-    if let Some(bubble) = app.get_webview_window("bubble") {
-        let _ = bubble.hide();
-    }
-}
-
-/// 泡泡飘完后隐藏 overlay（窗口常驻复用，不再 destroy）。
-///
-/// 原来这里在 bubble webview 自己的 IPC 回调栈里同步 destroy 自己，
-/// 失败被 let _ = 吞掉，会留下一个半销毁的窗口：
-/// 存在但无法接收事件，后续 push_bubble 误判它仍可用，泡泡永久消失，
-/// 并且反复 show()/SetWindowPos 这个死窗口——这是 UI 挂起的高危来源。
-#[tauri::command]
-fn close_bubble_window<R: Runtime>(app: AppHandle<R>) {
     if let Some(bubble) = app.get_webview_window("bubble") {
         if let Err(e) = bubble.hide() {
             eprintln!("[bubble] failed to hide overlay: {e}");
@@ -1030,7 +1031,6 @@ pub fn run() {
             push_bubble,
             drain_bubbles,
             hide_bubble_overlay,
-            close_bubble_window,
             set_island_size,
             set_island_custom_size,
             place_island,
