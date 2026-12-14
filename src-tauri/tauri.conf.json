@@ -15,6 +15,7 @@
       {
         "label": "main",
         "title": "FocusIsland",
+        "url": "island.html",
         "width": 360,
         "height": 42,
         "minWidth": 4,
@@ -31,6 +32,7 @@
       {
         "label": "panel",
         "title": "专注清单",
+        "url": "index.html",
         "width": 480,
         "height": 340,
         "minWidth": 400,

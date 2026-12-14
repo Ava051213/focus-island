@@ -27,6 +27,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: 'index.html',
+        island: 'island.html',
         bubble: 'bubble.html',
       },
     },
