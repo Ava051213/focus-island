@@ -15,11 +15,6 @@ mod autostart;
 mod shortcuts;
 mod tray;
 
-#[cfg(target_os = "macos")]
-use core_graphics::event::CGEvent;
-#[cfg(target_os = "macos")]
-use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{POINT, RECT};
 #[cfg(target_os = "windows")]
@@ -31,9 +26,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetCursorPos, GetWindowRect, SetWindowPos, HWND_TOPMOST,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, ASFW_ANY,
 };
-
-#[cfg(target_os = "linux")]
-use x11::xlib;
 
 const PANEL_GAP_Y: i32 = 6;
 // 托盘图标只渲染 16~32px，用小图省掉约 165KB 二进制体积和一次大图解码
@@ -452,47 +444,11 @@ struct PanelTransitionMetrics {
 }
 
 fn mouse_position_raw() -> (f64, f64) {
-    #[cfg(target_os = "macos")]
-    if let Ok(source) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) {
-        if let Ok(event) = CGEvent::new(source) {
-            let point = event.location();
-            return (point.x, point.y);
-        }
-    }
-
     #[cfg(target_os = "windows")]
     {
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) }.is_ok() {
             return (point.x as f64, point.y as f64);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    unsafe {
-        let display = xlib::XOpenDisplay(std::ptr::null());
-        if !display.is_null() {
-            let mut root_return = 0;
-            let mut child_return = 0;
-            let mut root_x = 0;
-            let mut root_y = 0;
-            let mut win_x = 0;
-            let mut win_y = 0;
-            let mut mask = 0;
-            let root = xlib::XDefaultRootWindow(display);
-            xlib::XQueryPointer(
-                display,
-                root,
-                &mut root_return,
-                &mut child_return,
-                &mut root_x,
-                &mut root_y,
-                &mut win_x,
-                &mut win_y,
-                &mut mask,
-            );
-            xlib::XCloseDisplay(display);
-            return (root_x as f64, root_y as f64);
         }
     }
 
@@ -522,21 +478,12 @@ fn is_mouse_over_window<R: Runtime>(window: WebviewWindow<R>, pad: f64) -> bool 
     let Ok(pos) = window.outer_position() else { return false };
     let Ok(size) = window.outer_size() else { return false };
 
-    // macOS: CGEvent location is in points with top-left origin; convert to physical px.
-    #[cfg(target_os = "macos")]
-    let (mx_px, my_px) = {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        (mx * scale, my * scale)
-    };
-    // Windows/Linux: GetCursorPos / XQueryPointer already return physical px.
-    #[cfg(not(target_os = "macos"))]
-    let (mx_px, my_px) = (mx, my);
-
+    // GetCursorPos 已经是物理像素，不用再乘缩放比。
     let x0 = pos.x as f64 - pad;
     let y0 = pos.y as f64 - pad;
     let x1 = pos.x as f64 + size.width as f64 + pad;
     let y1 = pos.y as f64 + size.height as f64 + pad;
-    mx_px >= x0 && mx_px <= x1 && my_px >= y0 && my_px <= y1
+    mx >= x0 && mx <= x1 && my >= y0 && my <= y1
 }
 
 #[tauri::command]
@@ -779,7 +726,7 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     autostart::set_autostart(&app, enabled)
 }
 
-/// 前端把计时状态推过来，更新托盘菜单文案、tooltip 与 macOS 菜单栏标题。
+/// 前端把计时状态推过来，更新托盘菜单文案与 tooltip。
 /// 只改文案，不承载计时逻辑。
 #[tauri::command]
 fn update_tray_state(app: AppHandle, state: tray::TrayMenuState) {
@@ -792,12 +739,6 @@ fn update_tray_state(app: AppHandle, state: tray::TrayMenuState) {
     let _ = handles.skip_phase.set_text(labels.skip);
     let _ = handles.skip_phase.set_enabled(labels.skip_enabled);
     let _ = handles.tray_icon.set_tooltip(Some(labels.tooltip));
-
-    // Windows/Linux 的托盘图标没有可用标题区，只有 macOS 菜单栏支持。
-    #[cfg(target_os = "macos")]
-    {
-        let _ = handles.tray_icon.set_title(labels.title);
-    }
 }
 
 /// 重新注册全局快捷键：先清空旧的，再按配置逐个注册。
@@ -986,10 +927,6 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--hidden"]),
-        ))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let close_to_tray = window

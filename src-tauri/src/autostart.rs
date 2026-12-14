@@ -1,16 +1,13 @@
-//! 开机自启。
+//! 开机自启（仅 Windows）。
 //!
-//! Windows 下写用户启动文件夹里的隐藏启动脚本，而不是注册表 Run 键：
+//! 写用户启动文件夹里的隐藏启动脚本，而不是注册表 Run 键：
 //! 本机的安全软件会实时删除专注岛的 Run 启动项，启动文件夹不受影响。
 //! 脚本用 UTF-16LE 保存，避免中文安装路径在 WScript 里乱码。
-//! 其它平台继续交给 tauri-plugin-autostart。
 
 use std::path::PathBuf;
 
-#[cfg(target_os = "windows")]
 const STARTUP_SCRIPT_NAME: &str = "focus-island.vbs";
 
-#[cfg(target_os = "windows")]
 fn startup_dir() -> Result<PathBuf, String> {
     let appdata = std::env::var_os("APPDATA").ok_or_else(|| "找不到 APPDATA 目录".to_string())?;
     Ok(PathBuf::from(appdata)
@@ -21,7 +18,6 @@ fn startup_dir() -> Result<PathBuf, String> {
         .join("Startup"))
 }
 
-#[cfg(target_os = "windows")]
 fn startup_script() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("找不到程序路径：{e}"))?;
     let path = exe.to_string_lossy();
@@ -34,7 +30,6 @@ fn startup_script() -> Result<String, String> {
 }
 
 /// WScript 原生识别 UTF-16LE，带 BOM 最稳
-#[cfg(target_os = "windows")]
 fn utf16le_with_bom(text: &str) -> Vec<u8> {
     let mut bytes = vec![0xFF, 0xFE];
     for unit in text.encode_utf16() {
@@ -43,7 +38,6 @@ fn utf16le_with_bom(text: &str) -> Vec<u8> {
     bytes
 }
 
-#[cfg(target_os = "windows")]
 fn set_startup_folder(enabled: bool) -> Result<(), String> {
     let dir = startup_dir()?;
     let file = dir.join(STARTUP_SCRIPT_NAME);
@@ -61,26 +55,6 @@ fn set_startup_folder(enabled: bool) -> Result<(), String> {
 }
 
 /// 按本地开关同步系统启动项，失败原因原样交给前端展示。
-pub fn set_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
-        set_startup_folder(enabled)
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        use tauri_plugin_autostart::ManagerExt;
-
-        let autolaunch = app.autolaunch();
-        if enabled {
-            autolaunch
-                .enable()
-                .map_err(|e| format!("启用开机自启失败：{e}"))
-        } else {
-            autolaunch
-                .disable()
-                .map_err(|e| format!("关闭开机自启失败：{e}"))
-        }
-    }
+pub fn set_autostart(_app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    set_startup_folder(enabled)
 }
