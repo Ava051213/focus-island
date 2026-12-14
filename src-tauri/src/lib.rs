@@ -89,10 +89,44 @@ struct PendingBubble {
     text: String,
 }
 
-static PENDING_BUBBLES: OnceLock<Mutex<Vec<PendingBubble>>> = OnceLock::new();
+/// 队列与就绪标志共用一把锁：判定「要不要排队」与入队必须和 drain 互斥，
+/// 否则会出现「判定未就绪 → drain 刚跑完 → 才入队」的竞争，这批泡泡永远没人取。
+struct BubbleQueue {
+    pending: Vec<PendingBubble>,
+    /// 渲染端是否已经挂上 `bubble-spawn` 监听并调用了 drain。
+    ready: bool,
+}
 
-fn pending_bubbles_lock() -> &'static Mutex<Vec<PendingBubble>> {
-    PENDING_BUBBLES.get_or_init(|| Mutex::new(Vec::new()))
+static BUBBLE_QUEUE: OnceLock<Mutex<BubbleQueue>> = OnceLock::new();
+
+fn bubble_queue_lock() -> &'static Mutex<BubbleQueue> {
+    BUBBLE_QUEUE.get_or_init(|| {
+        Mutex::new(BubbleQueue {
+            pending: Vec::new(),
+            ready: false,
+        })
+    })
+}
+
+/// push_bubble 的落点决策：刚创建或渲染端未就绪时排队，否则直接发事件。
+fn bubble_should_queue(created: bool, overlay_ready: bool) -> bool {
+    created || !overlay_ready
+}
+
+/// 在锁内完成「判定的同时入队」：返回 true 表示已排队，false 表示应该直接 emit_to。
+fn bubble_enqueue(q: &mut BubbleQueue, created: bool, payload: PendingBubble) -> bool {
+    if bubble_should_queue(created, q.ready) {
+        q.pending.push(payload);
+        true
+    } else {
+        false
+    }
+}
+
+/// 在锁内完成「取走待发 + 置就绪」：之后来的 push 直接走 emit_to。
+fn bubble_drain(q: &mut BubbleQueue) -> Vec<PendingBubble> {
+    q.ready = true;
+    std::mem::take(&mut q.pending)
 }
 
 /// 把 bubble overlay 铺到岛所在屏的 work-area 上。
@@ -187,19 +221,21 @@ fn raise_bubble_inner<R: Runtime>(app: &AppHandle<R>) {
 // async：同步命令在主线程执行，里面 build() 做 WebView2 创建会卡死事件循环
 // （岛拖不动、面板关不掉的根因）；async 命令跑在异步运行时线程，创建正常派发。
 //
-// 窗口常驻复用：首次创建走待发队列（webview 还没 boot），之后一律 emit_to。
-// 不再用「窗口是否存在」或「创建后 5 秒」判断——那两套判据在窗口被 destroy 后
-// 会把泡泡发给一个死掉的 webview，静默丢失，且反复 show() 半销毁的窗口。
+// 窗口常驻复用：窗口创建后、渲染端挂好监听并 drain 之前一律走待发队列（webview 还没 boot），
+// 之后才直接 emit_to。不再用「窗口是否存在」或「创建后 5 秒」判断——那两套判据在窗口被
+// destroy 后会把泡泡发给一个死掉的 webview，静默丢失，且反复 show() 半销毁的窗口。
 #[tauri::command]
 async fn push_bubble<R: Runtime>(app: AppHandle<R>, kind: String, text: String) -> Result<(), String> {
     let payload = PendingBubble { kind, text };
     let created = ensure_bubble_window_inner(&app)?;
-    if created {
-        // 首次创建：webview 尚未 boot，事件会丢，排队等渲染端 drain
-        eprintln!("[bubble] overlay created, queueing first bubble");
-        if let Ok(mut vec) = pending_bubbles_lock().lock() {
-            vec.push(payload);
-        }
+    // 判定与入队在同一把锁里完成：drain 要么看到这批数据，要么在它之后 ready 仍为 true
+    let queued = match bubble_queue_lock().lock() {
+        Ok(mut q) => bubble_enqueue(&mut q, created, payload.clone()),
+        Err(_) => true, // 锁中毒时保守走排队，宁可丢一轮也不要丢事件
+    };
+    if queued {
+        // 首次创建或渲染端还没就绪：webview 尚未监听，事件会丢，排队等渲染端 drain
+        eprintln!("[bubble] overlay not ready, queueing bubble (created={created})");
     } else {
         // 常驻窗口已就绪：直接发。emit_to 失败只记日志，不影响主流程。
         if let Err(e) = app.emit_to("bubble", "bubble-spawn", &payload) {
@@ -209,13 +245,14 @@ async fn push_bubble<R: Runtime>(app: AppHandle<R>, kind: String, text: String) 
     Ok(())
 }
 
-/// bubble webview 启动后取走待发的泡泡。
+/// bubble webview 启动后取走待发的泡泡；调用即表示监听已挂好，后续 push 走 emit_to。
+/// 取队列与置 ready 在同一把锁里，避免与并发的 push_bubble 竞争。
 #[tauri::command]
 fn drain_bubbles() -> Vec<PendingBubble> {
-    pending_bubbles_lock()
-        .lock()
-        .map(|mut vec| std::mem::take(&mut *vec))
-        .unwrap_or_default()
+    match bubble_queue_lock().lock() {
+        Ok(mut q) => bubble_drain(&mut q),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// 泡泡飘完隐藏 overlay。
@@ -1169,6 +1206,42 @@ mod tests {
         assert_eq!(IslandEdge::parse("left"), None);
         assert_eq!(IslandEdge::parse("right"), None);
         assert_eq!(IslandEdge::parse("center"), None);
+    }
+
+    #[test]
+    fn bubble_queues_until_overlay_is_ready() {
+        // 刚创建：无论 ready 标志如何都排队，别把事件发给还没 boot 的 webview
+        assert!(bubble_should_queue(true, false));
+        assert!(bubble_should_queue(true, true));
+        // 已存在但渲染端还没挂监听/drain：仍要排队
+        assert!(bubble_should_queue(false, false));
+        // 常驻窗口已就绪：直接 emit_to
+        assert!(!bubble_should_queue(false, true));
+    }
+
+    #[test]
+    fn bubble_enqueue_then_drain_roundtrip() {
+        let mut q = BubbleQueue { pending: Vec::new(), ready: false };
+        // 未就绪时入队，命令返回 true
+        let queued = bubble_enqueue(&mut q, false, PendingBubble { kind: "k".into(), text: "a".into() });
+        assert!(queued);
+        assert_eq!(q.pending.len(), 1);
+
+        // drain 取走数据并置 ready
+        let drained = bubble_drain(&mut q);
+        assert_eq!(drained.len(), 1);
+        assert!(q.ready);
+        assert!(q.pending.is_empty());
+
+        // 就绪后 push 不再入队（应走 emit_to）
+        let queued2 = bubble_enqueue(&mut q, false, PendingBubble { kind: "k".into(), text: "b".into() });
+        assert!(!queued2);
+        assert!(q.pending.is_empty());
+
+        // 即便 ready，created=true 仍然排队
+        let queued3 = bubble_enqueue(&mut q, true, PendingBubble { kind: "k".into(), text: "c".into() });
+        assert!(queued3);
+        assert_eq!(q.pending.len(), 1);
     }
 }
 

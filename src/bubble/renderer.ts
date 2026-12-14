@@ -7,7 +7,8 @@ import { computeSpawnPoint } from './spawn'
 /**
  * 泡泡的渲染端（跑在 bubble overlay 窗口）：
  * 接收 spawn 事件 / 启动时 drain 待发队列，管理泡泡生命周期、
- * 悬停命中检测（整面穿透，光标压到泡泡才可点）与用完即毁。
+ * 悬停命中检测（整面穿透，光标压到泡泡才可点）。
+ * 泡泡清空后窗口只隐藏、常驻复用（不再 destroy）。
  * 决策（闸门/文案/频率）全在 main 的 spawner，这里只管画。
  */
 
@@ -140,39 +141,51 @@ function spawnLocal(kind: string, text: string) {
   if (bubbles.value.length + pendingSpawns >= MAX_CONCURRENT) return
   pendingSpawns += 1
   void (async () => {
-    clearHideTimer()
-    const point = await spawnPoint()
-    if (!point) {
+    // 在途名额必须在所有路径上归还，包括异常：IPC 失败也不能把并发永久占死
+    let slotHeld = true
+    const releaseSlot = () => {
+      if (!slotHeld) return
+      slotHeld = false
       pendingSpawns -= 1
-      if (bubbles.value.length === 0) void scheduleHideAndClose()
-      return
     }
-    const driftMs = DRIFT_MS + Math.random() * 2500
-    const height = await overlayHeight()
-    const riseTo = point.dir === 1
-      ? Math.max(120, point.y - 40)
-      : Math.max(120, height - point.y - 40)
-    const bubble: FloatingBubble = {
-      id: ++seq,
-      kind,
-      text,
-      x: point.x,
-      y: point.y,
-      dir: point.dir,
-      riseTo,
-      driftMs,
-      arcX: (Math.random() * 2 - 1) * 170,
-      arcEase: ['ease-out', 'ease-in', 'ease-in-out'][Math.floor(Math.random() * 3)],
-      variant: Math.floor(Math.random() * 3),
-      tintH: [150, 25, 265, 205][Math.floor(Math.random() * 4)],
-    }
-    pendingSpawns -= 1
-    bubbles.value.push(bubble)
-    startHoverPoll()
-    window.setTimeout(() => {
-      bubbles.value = bubbles.value.filter(bb => bb.id !== bubble.id)
+    try {
+      clearHideTimer()
+      const point = await spawnPoint()
+      if (!point) {
+        releaseSlot()
+        if (bubbles.value.length === 0) void scheduleHideAndClose()
+        return
+      }
+      const driftMs = DRIFT_MS + Math.random() * 2500
+      const height = await overlayHeight()
+      const riseTo = point.dir === 1
+        ? Math.max(120, point.y - 40)
+        : Math.max(120, height - point.y - 40)
+      const bubble: FloatingBubble = {
+        id: ++seq,
+        kind,
+        text,
+        x: point.x,
+        y: point.y,
+        dir: point.dir,
+        riseTo,
+        driftMs,
+        arcX: (Math.random() * 2 - 1) * 170,
+        arcEase: ['ease-out', 'ease-in', 'ease-in-out'][Math.floor(Math.random() * 3)],
+        variant: Math.floor(Math.random() * 3),
+        tintH: [150, 25, 265, 205][Math.floor(Math.random() * 4)],
+      }
+      releaseSlot()
+      bubbles.value.push(bubble)
+      startHoverPoll()
+      window.setTimeout(() => {
+        bubbles.value = bubbles.value.filter(bb => bb.id !== bubble.id)
+        if (bubbles.value.length === 0) void scheduleHideAndClose()
+      }, driftMs + REMOVE_SLACK_MS)
+    } catch {
+      releaseSlot()
       if (bubbles.value.length === 0) void scheduleHideAndClose()
-    }, driftMs + REMOVE_SLACK_MS)
+    }
   })()
 }
 
@@ -191,6 +204,11 @@ async function scheduleHideAndClose() {
 export function useBubbleRenderer() {
   async function start() {
     if (unlistenSpawn) return
+    // 先挂监听再 drain：drain 会告诉 Rust「渲染端已就绪」，之后 push 直接 emit_to。
+    // 顺序反过来会在「drain 已完成、监听还没挂上」的窗口期丢事件。
+    unlistenSpawn = await listen<{ kind?: string; text?: string }>('bubble-spawn', ({ payload }) => {
+      if (payload?.kind && payload.text) spawnLocal(payload.kind, payload.text)
+    })
     // 启动时取走 Rust 侧的待发泡泡（懒创建场景的第一批）
     try {
       const pending = await invoke<Array<{ kind: string; text: string }>>('drain_bubbles')
@@ -198,9 +216,6 @@ export function useBubbleRenderer() {
     } catch {
       // 忽略
     }
-    unlistenSpawn = await listen<{ kind?: string; text?: string }>('bubble-spawn', ({ payload }) => {
-      if (payload?.kind && payload.text) spawnLocal(payload.kind, payload.text)
-    })
   }
 
   function stop() {
