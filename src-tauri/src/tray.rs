@@ -1,7 +1,7 @@
 //! 托盘菜单文案与 tooltip 的纯逻辑。
 //!
 //! 前端通过 `update_tray_state` 把计时状态推给 Rust，这里只负责把状态翻译成
-//! 菜单文案、跳过项是否可用、tooltip / macOS 标题。保持无副作用，方便单测。
+//! 菜单文案、跳过项是否可用与 tooltip。保持无副作用，方便单测。
 
 use serde::Deserialize;
 
@@ -24,8 +24,6 @@ pub struct TrayLabels {
     pub skip: String,
     pub skip_enabled: bool,
     pub tooltip: String,
-    /// macOS 菜单栏标题（剩余分钟），其它平台不使用。
-    pub title: Option<String>,
 }
 
 fn is_paused(status: &str) -> bool {
@@ -94,18 +92,11 @@ pub fn labels(state: &TrayMenuState) -> TrayLabels {
         }
     };
 
-    let title = if !idle && !completed {
-        Some(format!("{}m", minutes_left(state.remaining_seconds)))
-    } else {
-        None
-    };
-
     TrayLabels {
         toggle: toggle.to_string(),
         skip: skip.to_string(),
         skip_enabled,
         tooltip,
-        title,
     }
 }
 
@@ -130,7 +121,6 @@ mod tests {
         assert_eq!(labels.skip, "跳过当前阶段");
         assert!(!labels.skip_enabled);
         assert_eq!(labels.tooltip, "专注岛 · 空闲");
-        assert!(labels.title.is_none());
     }
 
     #[test]
@@ -143,7 +133,6 @@ mod tests {
         assert_eq!(labels.skip, "跳过当前专注");
         assert!(labels.skip_enabled);
         assert_eq!(labels.tooltip, "专注 · 进行中 · 剩余 25 分钟 · 写测试");
-        assert_eq!(labels.title.as_deref(), Some("25m"));
     }
 
     #[test]
@@ -174,14 +163,12 @@ mod tests {
         assert_eq!(labels.toggle, "开始下一轮");
         assert!(!labels.skip_enabled);
         assert_eq!(labels.tooltip, "专注岛 · 一轮结束，等你决定");
-        assert!(labels.title.is_none());
     }
 
     #[test]
     fn remaining_under_one_minute_is_not_rounded_to_zero() {
         let labels = labels(&state("focus", "focus", true, 59));
         assert_eq!(labels.tooltip, "专注 · 进行中 · 剩余 1 分钟");
-        assert_eq!(labels.title.as_deref(), Some("1m"));
     }
 
     #[test]

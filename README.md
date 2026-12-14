@@ -8,6 +8,8 @@ This repository is a trimmed fork of [ipfred/focus-island](https://github.com/ip
 
 Node.js 18+ and Rust 1.80+.
 
+Windows 10/11 with the WebView2 runtime. The application targets Windows only.
+
 ## Development
 
 ```bash
@@ -33,7 +35,7 @@ On Windows, `start-app.vbs` launches the built executable without a console wind
 
 ## Data
 
-Everything lives in the local app data directory (`%APPDATA%/focus-island` on Windows, `~/Library/Application Support/focus-island` on macOS). No account, no sync, nothing uploaded. Provider keys for the optional AI features are stored in `settings.json` on the same machine.
+Everything lives in the local app data directory (`%APPDATA%/com.ava.focusisland/focus-island`). No account, no sync, nothing uploaded. Provider keys for the optional AI features are stored in `settings.json` on the same machine.
 
 ## Optional integrations
 
