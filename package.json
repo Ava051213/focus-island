@@ -14,6 +14,8 @@
     "test:watch": "vitest",
     "type-check": "vue-tsc --noEmit",
     "release:bundle": "node scripts/bundle-release.mjs",
+    "clean:target": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/clean-target.ps1",
+    "clean:webview": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/clean-webview-cache.ps1",
     "version": "node scripts/sync-version.mjs && git add src-tauri/Cargo.toml src-tauri/Cargo.lock latest.json"
   },
   "dependencies": {
