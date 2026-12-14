@@ -13,6 +13,7 @@ import { nextTick } from 'vue'
 const invokeMock = vi.fn()
 /** spawn 监听回调：跨 resetModules 复用，用来手动投递泡泡 */
 let spawnListener: ((e: { payload: unknown }) => void) | null = null
+let windowFail = false
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
@@ -28,7 +29,10 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     outerPosition: async () => ({ x: 0, y: 0 }),
-    outerSize: async () => ({ width: 1920, height: 1080 }),
+    outerSize: async () => {
+      if (windowFail) throw new Error('window command unavailable')
+      return { width: 1920, height: 1080 }
+    },
     scaleFactor: async () => 1,
   }),
 }))
@@ -177,5 +181,26 @@ describe('renderer · 并发上限', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(r.bubbles.value.length).toBe(3)
+  })
+
+  it('overlayHeight 抛错时也释放名额，不会把并发永久占死', async () => {
+    primeInvoke({ metrics: ISLAND_METRICS })
+    windowFail = true
+    try {
+      const r = await freshRenderer()
+      await r.start()
+      for (let i = 0; i < 5; i++) spawnListener!({ payload: { kind: 'test', text: `bad${i}` } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(r.bubbles.value.length).toBe(0)
+
+      // 恢复正常后连推 3 个，若名额泄漏会少于 3
+      windowFail = false
+      primeInvoke()
+      for (let i = 0; i < 3; i++) spawnListener!({ payload: { kind: 'test', text: `ok${i}` } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(r.bubbles.value.length).toBe(3)
+    } finally {
+      windowFail = false
+    }
   })
 })
