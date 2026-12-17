@@ -20,26 +20,32 @@ function goBack() {
 </script>
 
 <template>
-  <div class="settings-page slim-scroll" :class="{ 'blurred': showAbout }">
-    <div class="settings-header">
-      <button class="back-btn" @click="goBack">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M19 12H5M12 19l-7-7 7-7"/>
+  <div class="settings-page slim-scroll" :class="{ blurred: showAbout }">
+    <header class="settings-toolbar">
+      <button class="icon-btn" aria-label="返回" @click="goBack">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 12H5M12 19l-7-7 7-7" />
         </svg>
       </button>
-      <button class="about-btn" @click="showAbout = true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
+      <div class="settings-toolbar-copy">
+        <span class="settings-toolbar-title">偏好设置</span>
+      </div>
+      <button class="icon-btn about-btn" aria-label="关于" @click="showAbout = true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 11v5M12 7.5h.01" />
         </svg>
         <span v-if="hasUpdate" class="update-dot" title="有新版本"></span>
       </button>
-    </div>
+    </header>
 
-    <IslandSettings />
-    <AppearanceSettings />
-    <BehaviorSettings />
-    <SystemSettings />
-    <AiSettings />
+    <div class="settings-content">
+      <IslandSettings />
+      <AppearanceSettings />
+      <BehaviorSettings />
+      <SystemSettings />
+      <AiSettings />
+    </div>
   </div>
 
   <!-- 关于弹窗 -->
@@ -57,47 +63,50 @@ function goBack() {
   color: var(--text-title);
 }
 
-.settings-header {
+.settings-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-faint);
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--set-divider);
   flex-shrink: 0;
+}
+
+.settings-toolbar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-toolbar-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-title);
 }
 
 .about-btn {
   position: relative;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: none;
-  color: rgba(255, 255, 255, 0.5);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
 }
 
 .update-dot {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 3px;
+  right: 3px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #f87171;
+  background: var(--color-danger);
+  box-shadow: 0 0 0 2px var(--surface-dialog);
 }
 
-.about-btn:hover {
-  color: var(--focus-color);
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 24px;
 }
-
-.settings-page::-webkit-scrollbar { width: 4px; }
-.settings-page::-webkit-scrollbar-track { background: transparent; }
-.settings-page::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 2px; }
 
 /* 毛玻璃模糊效果 */
 .settings-page.blurred {

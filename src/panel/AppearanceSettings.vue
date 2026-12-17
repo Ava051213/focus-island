@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useSettings, presetThemes, CUSTOM_THEME_ID, type ColorMode } from '../composables/useSettings'
 import { useRewardUnlocks } from '../composables/useWeeklyGoals'
+import SettingsSection from './SettingsSection.vue'
 
 const { settings } = useSettings()
 const { unlockedRewards } = useRewardUnlocks()
@@ -34,19 +35,24 @@ function pickCustomColor(e: Event) {
 </script>
 
 <template>
-  <div class="settings-section">
-    <div class="section-title">外观</div>
-    <div class="mode-toggle" role="group" aria-label="主题模式">
-      <button
-        v-for="option in colorModeOptions"
-        :key="option.id"
-        type="button"
-        class="mode-btn"
-        :class="{ active: settings.colorMode === option.id }"
-        @click="switchColorMode(option.id)"
-      >
-        {{ option.label }}
-      </button>
+  <SettingsSection
+    title="外观"
+    :icon-paths="['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M12 3v18']"
+  >
+    <div class="settings-row">
+      <span class="settings-row-label">颜色模式</span>
+      <div class="segmented" role="group" aria-label="主题模式">
+        <button
+          v-for="option in colorModeOptions"
+          :key="option.id"
+          type="button"
+          class="segment"
+          :class="{ active: settings.colorMode === option.id }"
+          @click="switchColorMode(option.id)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
     </div>
 
     <div class="theme-grid">
@@ -70,7 +76,7 @@ function pickCustomColor(e: Event) {
       </button>
 
       <button
-        class="theme-card custom"
+        class="theme-card"
         :class="{ active: settings.activeThemeId === CUSTOM_THEME_ID }"
         @click="settings.activeThemeId = CUSTOM_THEME_ID"
       >
@@ -94,133 +100,5 @@ function pickCustomColor(e: Event) {
         />
       </button>
     </div>
-  </div>
+  </SettingsSection>
 </template>
-
-<style scoped>
-@reference "../styles.css";
-
-.mode-toggle {
-  display: flex;
-  align-items: center;
-  border: 1px solid var(--accent-strong);
-  border-radius: 999px;
-  overflow: hidden;
-  width: fit-content;
-  max-width: 100%;
-}
-
-.mode-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.85);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  height: 28px;
-  padding: 0 14px;
-  cursor: pointer;
-  transition: background 0.22s ease, color 0.22s ease;
-  white-space: nowrap;
-}
-
-.mode-btn + .mode-btn {
-  border-left: 1px solid var(--accent-soft);
-}
-
-.mode-btn:hover {
-  background: var(--accent-weak);
-}
-
-.mode-btn.active {
-  background: var(--focus-color);
-  color: #fff;
-}
-
-.theme-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.theme-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 4px 8px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-faint);
-  background: var(--surface-card);
-  cursor: pointer;
-  transition: all 0.2s;
-  text-align: center;
-}
-
-.theme-card:hover {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-.theme-card.active {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.25);
-}
-
-.theme-card.locked {
-  opacity: 0.45;
-  cursor: default;
-}
-
-/* 主题色的三段预览条 */
-.theme-strip {
-  display: flex;
-  width: 100%;
-  height: 8px;
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.theme-strip i {
-  flex: 1;
-}
-
-.theme-strip i.strip-dim {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.theme-name {
-  font-size: 10px;
-  color: rgba(255, 255, 255, 0.75);
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.theme-flag {
-  position: absolute;
-  top: 3px;
-  right: 5px;
-  font-size: 9px;
-  color: rgba(255, 255, 255, 0.4);
-}
-
-.theme-flag.check {
-  color: var(--focus-color);
-  font-weight: 700;
-}
-
-/* 原生取色器：铺满卡片但完全透明，点卡片即弹取色 */
-.color-input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-  border: none;
-  padding: 0;
-}
-</style>

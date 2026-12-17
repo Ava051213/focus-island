@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useSettings } from '../composables/useSettings'
 import { useAi } from '../composables/useAi'
 import AppSwitch from './AppSwitch.vue'
+import SettingsSection from './SettingsSection.vue'
 
 const { settings } = useSettings()
 const { testProvider } = useAi()
@@ -35,153 +36,91 @@ async function runAiTest(id: 'silicon' | 'zhipu') {
 </script>
 
 <template>
-  <div class="settings-section">
-    <div class="section-title-row">
-      <div class="section-title">未晚</div>
-      <button class="section-toggle" @click="aiOpen = !aiOpen">
+  <SettingsSection
+    title="未晚"
+    :icon-paths="[
+      'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z',
+      'M19 15l.8 1.8L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-1.2L19 15z',
+    ]"
+  >
+    <template #action>
+      <button class="section-link" :class="{ open: aiOpen }" @click="aiOpen = !aiOpen">
         {{ aiOpen ? '收起' : '更多设置' }}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 9l6 6 6-6" />
+        </svg>
       </button>
-    </div>
+    </template>
+
     <p v-if="!aiOpen" class="section-summary">{{ aiSummary }}</p>
 
-    <div v-if="aiOpen">
+    <template v-if="aiOpen">
       <div class="section-subtitle">硅基流动</div>
-      <div class="ai-field">
-        <span class="ai-label">API Key</span>
+      <div class="field-row">
+        <span class="field-label">API Key</span>
         <input
           v-model="settings.aiSiliconKey"
-          class="ai-input"
+          class="settings-input"
           type="password"
           placeholder="硅基流动 API Key"
           autocomplete="off"
           spellcheck="false"
         />
         <button
-          class="ai-test-btn"
+          class="settings-btn"
           :disabled="testingProvider === 'silicon'"
           @click="runAiTest('silicon')"
         >
           {{ testingProvider === 'silicon' ? '测试中' : '测试' }}
         </button>
       </div>
-      <div class="ai-field">
-        <span class="ai-label">模型</span>
+      <div class="field-row">
+        <span class="field-label">模型</span>
         <input
           v-model="settings.aiSiliconModel"
-          class="ai-input"
+          class="settings-input"
           type="text"
           placeholder="Qwen/Qwen3-8B"
           spellcheck="false"
         />
       </div>
-      <p v-if="testMessages.silicon" class="ai-test-result">{{ testMessages.silicon }}</p>
+      <p v-if="testMessages.silicon" class="field-result">{{ testMessages.silicon }}</p>
 
       <div class="section-subtitle">智谱</div>
-      <div class="ai-field">
-        <span class="ai-label">API Key</span>
+      <div class="field-row">
+        <span class="field-label">API Key</span>
         <input
           v-model="settings.aiApiKey"
-          class="ai-input"
+          class="settings-input"
           type="password"
           placeholder="智谱开放平台 API Key"
           autocomplete="off"
           spellcheck="false"
         />
         <button
-          class="ai-test-btn"
+          class="settings-btn"
           :disabled="testingProvider === 'zhipu'"
           @click="runAiTest('zhipu')"
         >
           {{ testingProvider === 'zhipu' ? '测试中' : '测试' }}
         </button>
       </div>
-      <div class="ai-field">
-        <span class="ai-label">模型</span>
+      <div class="field-row">
+        <span class="field-label">模型</span>
         <input
           v-model="settings.aiModel"
-          class="ai-input"
+          class="settings-input"
           type="text"
           placeholder="glm-4.7-flash"
           spellcheck="false"
         />
       </div>
-      <p v-if="testMessages.zhipu" class="ai-test-result">{{ testMessages.zhipu }}</p>
+      <p v-if="testMessages.zhipu" class="field-result">{{ testMessages.zhipu }}</p>
 
       <AppSwitch
         v-model="settings.aiAutoEnabled"
         label="自动生成建议"
-        hint="小记或日程有变化时自动想一想，十分钟最多一次"
       />
-    </div>
-  </div>
+    </template>
+  </SettingsSection>
 </template>
-
-<style scoped>
-@reference "../styles.css";
-
-.section-subtitle {
-  margin-top: 10px;
-}
-
-.ai-field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.ai-label {
-  flex-shrink: 0;
-  width: 56px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.ai-input {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  padding: 0 9px;
-  font-size: 12px;
-  font-family: inherit;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: var(--radius-md);
-  outline: none;
-}
-
-.ai-input:focus {
-  border-color: var(--accent-soft);
-}
-
-.ai-test-btn {
-  flex-shrink: 0;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--border-soft);
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-
-.ai-test-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-}
-
-.ai-test-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.ai-test-result {
-  margin: 6px 0 0;
-  font-size: 11px;
-  color: var(--accent-soft);
-}
-</style>

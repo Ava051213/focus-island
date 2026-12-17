@@ -122,22 +122,22 @@ onUnmounted(unbindListeners)
   align-items: center;
   justify-content: center;
   min-width: 120px;
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid var(--set-control-border);
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.85);
+  background: var(--set-control-bg);
+  color: var(--text-title);
   font-size: 12px;
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .shortcut-recorder:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.10);
-  border-color: rgba(255, 255, 255, 0.25);
+  background: var(--set-control-bg-hover);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .shortcut-recorder:disabled {
@@ -148,13 +148,12 @@ onUnmounted(unbindListeners)
 .shortcut-recorder.recording {
   border-color: var(--focus-color);
   background: color-mix(in srgb, var(--focus-color) 15%, transparent);
-  box-shadow: 0 0 0 1px var(--focus-color);
   animation: recorder-pulse 1.2s ease-in-out infinite;
 }
 
 @keyframes recorder-pulse {
-  0%, 100% { box-shadow: 0 0 0 1px var(--focus-color); }
-  50% { box-shadow: 0 0 0 2px var(--focus-color), 0 0 8px color-mix(in srgb, var(--focus-color) 40%, transparent); }
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent-weak); }
+  50% { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 10px color-mix(in srgb, var(--focus-color) 35%, transparent); }
 }
 
 .recording-hint {
