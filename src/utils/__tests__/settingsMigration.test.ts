@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { migrate, UnknownSchemaVersionError } from '../schema'
 import { DEFAULT_TOGGLE_SHORTCUT } from '../shortcuts'
 import {
-  defaultBubbleSettings,
   defaultNotificationSettings,
   defaultShortcutSettings,
   defaultTraySettings,
@@ -150,36 +149,31 @@ describe('settings 迁移', () => {
     expect(result.data.islandEdgeRatio).toBeCloseTo(0.6)
   })
 
-  it('v4 → v5：没有泡泡设置时补全默认值', () => {
-    const migrated = migrateSettingsV4ToV5({}) as Record<string, unknown>
-    expect(migrated.bubbles).toEqual(defaultBubbleSettings())
-  })
-
-  it('v4 → v5：已带泡泡设置时原样保留', () => {
+  it('v4 → v5：历史泡泡设置被剔除，其余字段保留', () => {
     const migrated = migrateSettingsV4ToV5({
+      focusDuration: 30,
       bubbles: { enabled: false, tone: 'lively', coquetry: false, idleCall: true, comfort: false },
     }) as Record<string, unknown>
-    expect(migrated.bubbles).toEqual({
-      enabled: false,
-      tone: 'lively',
-      coquetry: false,
-      idleCall: true,
-      comfort: false,
-    })
+    expect(migrated).not.toHaveProperty('bubbles')
+    expect(migrated.focusDuration).toBe(30)
   })
 
-  it('v4 → v5：非法档位与缺失字段归一化', () => {
-    const migrated = migrateSettingsV4ToV5({ bubbles: { tone: '吵死了' } }) as Record<string, unknown>
-    expect(migrated.bubbles).toEqual(defaultBubbleSettings())
+  it('没有版本号的旧数据也会丢掉泡泡设置', () => {
+    const normalized = normalizeSettingsShape({
+      focusDuration: 15,
+      bubbles: { enabled: true, tone: 'normal', coquetry: true, idleCall: true, comfort: true },
+    })
+    expect(normalized).not.toHaveProperty('bubbles')
+    expect(normalized.focusDuration).toBe(15)
   })
 
   it('通过 migrations 链从 v4 升到 v5', () => {
     const result = migrate<Record<string, unknown>>(
-      { schemaVersion: 4, data: { islandEdge: 'top' } },
+      { schemaVersion: 4, data: { islandEdge: 'top', bubbles: { enabled: true } } },
       { currentVersion: 5, migrations: { 1: migrateSettingsV1ToV2, 2: migrateSettingsV2ToV3, 3: migrateSettingsV3ToV4, 4: migrateSettingsV4ToV5 } },
     )
     expect(result.migrated).toBe(true)
     expect(result.data.islandEdge).toBe('top')
-    expect((result.data.bubbles as Record<string, unknown>).enabled).toBe(true)
+    expect(result.data).not.toHaveProperty('bubbles')
   })
 })

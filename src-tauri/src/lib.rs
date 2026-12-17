@@ -3,8 +3,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
     window::Color,
-    AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetCursorPos, GetWindowRect, SetWindowPos, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, ASFW_ANY,
+    AllowSetForegroundWindow, GetCursorPos, GetWindowRect, ASFW_ANY,
 };
 
 const PANEL_GAP_Y: i32 = 6;
@@ -79,196 +77,6 @@ impl ShortcutBindings {
 
 static LAST_PANEL_SIZE: OnceLock<Mutex<Option<tauri::PhysicalSize<u32>>>> = OnceLock::new();
 static LAST_ISLAND_PLACE: OnceLock<Mutex<Option<IslandPlace>>> = OnceLock::new();
-
-/// 泡泡 overlay 懒创建：窗口首次创建时 spawn 请求先进这个待发队列，
-/// 等 webview 启动完成后来 drain（避免事件发给还没加载完的窗口而丢失）。
-/// 窗口创建后常驻复用（只 hide、不 destroy），所以队列只在首次创建时用一次。
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-struct PendingBubble {
-    kind: String,
-    text: String,
-}
-
-/// 队列与就绪标志共用一把锁：判定「要不要排队」与入队必须和 drain 互斥，
-/// 否则会出现「判定未就绪 → drain 刚跑完 → 才入队」的竞争，这批泡泡永远没人取。
-struct BubbleQueue {
-    pending: Vec<PendingBubble>,
-    /// 渲染端是否已经挂上 `bubble-spawn` 监听并调用了 drain。
-    ready: bool,
-}
-
-static BUBBLE_QUEUE: OnceLock<Mutex<BubbleQueue>> = OnceLock::new();
-
-fn bubble_queue_lock() -> &'static Mutex<BubbleQueue> {
-    BUBBLE_QUEUE.get_or_init(|| {
-        Mutex::new(BubbleQueue {
-            pending: Vec::new(),
-            ready: false,
-        })
-    })
-}
-
-/// push_bubble 的落点决策：刚创建或渲染端未就绪时排队，否则直接发事件。
-fn bubble_should_queue(created: bool, overlay_ready: bool) -> bool {
-    created || !overlay_ready
-}
-
-/// 在锁内完成「判定的同时入队」：返回 true 表示已排队，false 表示应该直接 emit_to。
-fn bubble_enqueue(q: &mut BubbleQueue, created: bool, payload: PendingBubble) -> bool {
-    if bubble_should_queue(created, q.ready) {
-        q.pending.push(payload);
-        true
-    } else {
-        false
-    }
-}
-
-/// 在锁内完成「取走待发 + 置就绪」：之后来的 push 直接走 emit_to。
-fn bubble_drain(q: &mut BubbleQueue) -> Vec<PendingBubble> {
-    q.ready = true;
-    std::mem::take(&mut q.pending)
-}
-
-/// 把 bubble overlay 铺到岛所在屏的 work-area 上。
-/// 拿不到 work-area 时退回整块显示器，别让它停在 800x600 的初始值。
-fn place_bubble_overlay<R: Runtime>(window: &WebviewWindow<R>, app: &AppHandle<R>) {
-    if let Some(area) = island_work_area(app) {
-        if let Err(e) = window.set_position(tauri::PhysicalPosition::new(
-            area.0 as i32,
-            area.1 as i32,
-        )) {
-            eprintln!("[bubble] failed to position overlay: {e}");
-        }
-        if let Err(e) = window.set_size(tauri::PhysicalSize::new(
-            area.2 as u32,
-            area.3 as u32,
-        )) {
-            eprintln!("[bubble] failed to size overlay: {e}");
-        }
-    } else {
-        if let Some(monitor) = window.current_monitor().ok().flatten() {
-            let p = monitor.position();
-            let s = monitor.size();
-            let _ = window.set_position(tauri::PhysicalPosition::new(p.x, p.y));
-            let _ = window.set_size(tauri::PhysicalSize::new(s.width, s.height));
-        }
-        eprintln!("[bubble] work-area unavailable, fell back to full monitor");
-    }
-}
-
-/// bubble 窗口懒创建（幂等）：创建后立刻按岛所在屏的 work-area 摆位、
-/// 显示并提到置顶层最上面。
-///
-/// 窗口常驻复用（只 hide、不 destroy），所以复用时也要重新摆位：
-/// 岛可能已经被拖到另一块显示器、或尺寸变了，沿用旧几何会让泡泡出在错的位置。
-fn ensure_bubble_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
-    if let Some(w) = app.get_webview_window("bubble") {
-        place_bubble_overlay(&w, app);
-        let _ = w.show();
-        raise_bubble_inner(app);
-        return Ok(false);
-    }
-    let window = WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App("bubble.html".into()))
-        .title("bubble")
-        .inner_size(800.0, 600.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .shadow(false)
-        .visible(false)
-        .focused(false)
-        .build()
-        .map_err(|e| e.to_string())?;
-    place_bubble_overlay(&window, app);
-    // 新窗口出生即穿透：渲染端 boot 有几百毫秒窗口期，非穿透的整屏透明窗口会吞掉所有点击
-    let _ = window.set_ignore_cursor_events(true);
-    let _ = window.show();
-    raise_bubble_inner(app);
-    Ok(true)
-}
-
-fn raise_bubble_inner<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(bubble) = app.get_webview_window("bubble") {
-            if let Ok(hwnd) = bubble.hwnd() {
-                unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if let Some(bubble) = app.get_webview_window("bubble") {
-            let _ = bubble.set_always_on_top(false);
-            let _ = bubble.set_always_on_top(true);
-        }
-    }
-}
-
-/// 主窗口把一个已经把关过的泡泡推过来。
-// async：同步命令在主线程执行，里面 build() 做 WebView2 创建会卡死事件循环
-// （岛拖不动、面板关不掉的根因）；async 命令跑在异步运行时线程，创建正常派发。
-//
-// 窗口常驻复用：窗口创建后、渲染端挂好监听并 drain 之前一律走待发队列（webview 还没 boot），
-// 之后才直接 emit_to。不再用「窗口是否存在」或「创建后 5 秒」判断——那两套判据在窗口被
-// destroy 后会把泡泡发给一个死掉的 webview，静默丢失，且反复 show() 半销毁的窗口。
-#[tauri::command]
-async fn push_bubble<R: Runtime>(app: AppHandle<R>, kind: String, text: String) -> Result<(), String> {
-    let payload = PendingBubble { kind, text };
-    let created = ensure_bubble_window_inner(&app)?;
-    // 判定与入队在同一把锁里完成：drain 要么看到这批数据，要么在它之后 ready 仍为 true
-    let queued = match bubble_queue_lock().lock() {
-        Ok(mut q) => bubble_enqueue(&mut q, created, payload.clone()),
-        Err(_) => true, // 锁中毒时保守走排队，宁可丢一轮也不要丢事件
-    };
-    if queued {
-        // 首次创建或渲染端还没就绪：webview 尚未监听，事件会丢，排队等渲染端 drain
-        eprintln!("[bubble] overlay not ready, queueing bubble (created={created})");
-    } else {
-        // 常驻窗口已就绪：直接发。emit_to 失败只记日志，不影响主流程。
-        if let Err(e) = app.emit_to("bubble", "bubble-spawn", &payload) {
-            eprintln!("[bubble] emit_to failed: {e}");
-        }
-    }
-    Ok(())
-}
-
-/// bubble webview 启动后取走待发的泡泡；调用即表示监听已挂好，后续 push 走 emit_to。
-/// 取队列与置 ready 在同一把锁里，避免与并发的 push_bubble 竞争。
-#[tauri::command]
-fn drain_bubbles() -> Vec<PendingBubble> {
-    match bubble_queue_lock().lock() {
-        Ok(mut q) => bubble_drain(&mut q),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// 泡泡飘完隐藏 overlay。
-///
-/// 窗口常驻复用（只 hide、不 destroy）：原来在 bubble webview 自己的 IPC 回调栈里
-/// 同步 destroy 自己，失败被 `let _ =` 吞掉会留下一个半销毁的窗口——存在但收不到事件，
-/// 后续 push_bubble 误判它仍可用，泡泡永久消失，还会反复 show()/SetWindowPos 这个死窗口。
-/// 这也是 UI 挂起的高危来源之一，所以不再提供 destroy 路径。
-#[tauri::command]
-fn hide_bubble_overlay<R: Runtime>(app: AppHandle<R>) {
-    if let Some(bubble) = app.get_webview_window("bubble") {
-        if let Err(e) = bubble.hide() {
-            eprintln!("[bubble] failed to hide overlay: {e}");
-        }
-    }
-}
 
 /// 岛贴哪条边；只贴顶/底，不悬空、不贴左右侧。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,12 +334,6 @@ fn is_mouse_over_window<R: Runtime>(window: WebviewWindow<R>, pad: f64) -> bool 
 #[tauri::command]
 fn set_click_through<R: Runtime>(window: WebviewWindow<R>, ignore: bool) {
     let _ = window.set_ignore_cursor_events(ignore);
-}
-
-/// 全局光标位置（物理像素）；泡泡 overlay 用它做悬停命中检测。
-#[tauri::command]
-fn get_cursor_position() -> (f64, f64) {
-    mouse_position_raw()
 }
 
 #[tauri::command]
@@ -1001,10 +803,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             is_mouse_over_window,
             set_click_through,
-            get_cursor_position,
-            push_bubble,
-            drain_bubbles,
-            hide_bubble_overlay,
             set_island_size,
             set_island_custom_size,
             place_island,
@@ -1208,41 +1006,6 @@ mod tests {
         assert_eq!(IslandEdge::parse("center"), None);
     }
 
-    #[test]
-    fn bubble_queues_until_overlay_is_ready() {
-        // 刚创建：无论 ready 标志如何都排队，别把事件发给还没 boot 的 webview
-        assert!(bubble_should_queue(true, false));
-        assert!(bubble_should_queue(true, true));
-        // 已存在但渲染端还没挂监听/drain：仍要排队
-        assert!(bubble_should_queue(false, false));
-        // 常驻窗口已就绪：直接 emit_to
-        assert!(!bubble_should_queue(false, true));
-    }
-
-    #[test]
-    fn bubble_enqueue_then_drain_roundtrip() {
-        let mut q = BubbleQueue { pending: Vec::new(), ready: false };
-        // 未就绪时入队，命令返回 true
-        let queued = bubble_enqueue(&mut q, false, PendingBubble { kind: "k".into(), text: "a".into() });
-        assert!(queued);
-        assert_eq!(q.pending.len(), 1);
-
-        // drain 取走数据并置 ready
-        let drained = bubble_drain(&mut q);
-        assert_eq!(drained.len(), 1);
-        assert!(q.ready);
-        assert!(q.pending.is_empty());
-
-        // 就绪后 push 不再入队（应走 emit_to）
-        let queued2 = bubble_enqueue(&mut q, false, PendingBubble { kind: "k".into(), text: "b".into() });
-        assert!(!queued2);
-        assert!(q.pending.is_empty());
-
-        // 即便 ready，created=true 仍然排队
-        let queued3 = bubble_enqueue(&mut q, true, PendingBubble { kind: "k".into(), text: "c".into() });
-        assert!(queued3);
-        assert_eq!(q.pending.len(), 1);
-    }
 }
 
 #[cfg(test)]

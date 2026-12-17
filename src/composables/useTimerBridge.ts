@@ -14,7 +14,6 @@ import { useTodayPlan } from './useTodayPlan'
 import { useSessions } from './useSessions'
 import { useTimerSnapshot } from './useTimerSnapshot'
 import { notifyPhaseEnd } from './useSystemNotify'
-import { emitIslandBubble } from '../bubble/bubbleTexts'
 import type { PhaseEffect } from '../timer/machine'
 import { buildSession } from '../timer/sessions'
 import { pickLastUsedMemo } from '../utils/lastTask'
@@ -138,8 +137,6 @@ export function useTimerBridge() {
         outcome: 'skipped',
         minutes: Math.round(session.actualDuration / 60),
       })
-      // 放弃了一轮专注，让岛哄一句
-      emitIslandBubble('comfort')
     }
   }
 
@@ -164,8 +161,6 @@ export function useTimerBridge() {
             outcome: 'abandoned',
             minutes: Math.round(outcome.session.actualDuration / 60),
           })
-          // 恢复提示里选择了放弃，也哄一句
-          emitIslandBubble('comfort')
         }
       }
     }

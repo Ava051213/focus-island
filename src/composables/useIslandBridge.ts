@@ -1,13 +1,12 @@
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useSettings } from './useSettings'
 import { useIslandState } from './useIslandState'
 import { useTimer, type NotificationType } from './useTimer'
 import { notifyTrayHidden } from './useSystemNotify'
-import { emitIslandBubble } from '../bubble/bubbleTexts'
 import type { TimerStatePayload } from './useTimerBridge'
 
-// 模块级单例：bridge 可能被多处调用（Island.vue、泡泡队列），
+// 模块级单例：bridge 可能被多处调用（Island.vue 等），
 // 横幅类型必须全员共享，否则通知互斥会读到各自的 null。
 const notificationType = ref<NotificationType>(null)
 const panelMotionState = ref<'idle' | 'opening' | 'closing'>('idle')
@@ -28,13 +27,6 @@ export function useIslandBridge() {
   let countdownEndAt = 0
   let snapshotTimer: ReturnType<typeof setTimeout> | null = null
   let snapshotReceived = false
-
-  // 进闲置时让泡泡 overlay 喊一句（闲置喊话的视觉在 overlay 窗口渲染）
-  watch(state, (s, prev) => {
-    if (s === 'alert' && prev !== 'alert') {
-      emitIslandBubble('idle')
-    }
-  })
 
   function playNotificationSound() {
     if (!settings.value.notifications.sound) return

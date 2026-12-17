@@ -28,7 +28,6 @@ export default defineConfig({
       input: {
         main: 'index.html',
         island: 'island.html',
-        bubble: 'bubble.html',
       },
     },
   },
